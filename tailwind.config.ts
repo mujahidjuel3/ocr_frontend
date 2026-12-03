@@ -16,7 +16,7 @@ const config: Config = {
         },
       },
       fontFamily: {
-        sans: ["var(--font-sans)", "Segoe UI", "Helvetica Neue", "Arial", "sans-serif"],
+        sans: ["var(--font-sans)", "var(--font-bengali)", "Nirmala UI", "Vrinda", "Segoe UI", "Helvetica Neue", "Arial", "sans-serif"],
       },
     },
   },

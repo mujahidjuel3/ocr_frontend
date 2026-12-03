@@ -15,6 +15,7 @@
 
   body {
     text-rendering: optimizeLegibility;
+    line-height: 1.65;
   }
 
   :focus-visible {

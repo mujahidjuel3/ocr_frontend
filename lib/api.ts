@@ -278,6 +278,10 @@ export async function watchJob(jobId: string, onUpdate: (job: Job) => void, sign
   throw new DOMException("Aborted", "AbortError");
 }
 
+export async function previewProcessedInvoice(invoiceId: string): Promise<{ url: string; mimeType: string }> {
+  return previewBinary(`/invoices/${invoiceId}/processed.pdf`, "The invoice PDF could not be opened");
+}
+
 export async function previewDocument(invoiceId: string): Promise<{ url: string; mimeType: string }> {
   const headers = new Headers();
   const token = readAccessToken();
@@ -292,6 +296,23 @@ export async function previewDocument(invoiceId: string): Promise<{ url: string;
   if (!response.ok) throw new ApiError(response.status, errorMessage(await response.json().catch(() => null), "The document could not be opened"));
   const blob = await response.blob();
   return { url: URL.createObjectURL(blob), mimeType: blob.type || "application/octet-stream" };
+}
+
+async function previewBinary(path: string, fallback: string): Promise<{ url: string; mimeType: string }> {
+  const headers = new Headers();
+  const token = readAccessToken();
+  if (token) headers.set("authorization", `Bearer ${token}`);
+  let response: Response;
+  try {
+    response = await fetch(`${apiOrigin()}${path}`, { headers });
+  } catch {
+    throw new ApiError(0, "The invoice service could not be reached. Check your connection and try again.");
+  }
+  if (response.status === 401 && token) notifyUnauthorized();
+  if (!response.ok) throw new ApiError(response.status, errorMessage(await response.json().catch(() => null), fallback));
+  const blob = await response.blob();
+  const mimeType = blob.type || response.headers.get("content-type") || "application/pdf";
+  return { url: URL.createObjectURL(blob), mimeType };
 }
 
 export async function downloadDocument(invoiceId: string): Promise<void> {

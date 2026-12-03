@@ -20,6 +20,7 @@ import {
   listProducts,
   listSuppliers,
   previewDocument,
+  previewProcessedInvoice,
   reprocessInvoice,
   updateInvoice,
   uploadInvoice,
@@ -108,6 +109,7 @@ export function InvoiceDesk() {
   const [ocrText, setOcrText] = useState("");
   const [ocrLanguage, setOcrLanguage] = useState("");
   const [preview, setPreview] = useState<{ url: string; mimeType: string } | null>(null);
+  const [previewKind, setPreviewKind] = useState<"processed" | "original">("processed");
   const [job, setJob] = useState<Job | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [fileLabel, setFileLabel] = useState("");
@@ -230,13 +232,19 @@ export function InvoiceDesk() {
     setOcrText(recognized.text ?? "");
     setOcrLanguage(next.ocrLanguageHint ?? "");
     setPreview(null);
+    setPreviewKind("processed");
     setError("");
     router.push("/review");
     await loadCatalog();
     try {
-      setPreview(await previewDocument(invoiceId));
+      setPreview(await previewProcessedInvoice(invoiceId));
     } catch {
-      // Preview is optional until the user requests it again.
+      try {
+        setPreview(await previewDocument(invoiceId));
+        setPreviewKind("original");
+      } catch {
+        // Preview is optional until the user requests it again.
+      }
     }
   }
 
@@ -311,6 +319,16 @@ export function InvoiceDesk() {
       setDraft(nextDraft);
       setBaseline(nextDraft);
       setNotice("Changes saved. Extracted values you did not edit were left as stored.");
+      try {
+        const nextPreview = await previewProcessedInvoice(saved.id);
+        setPreview((current) => {
+          if (current) URL.revokeObjectURL(current.url);
+          return nextPreview;
+        });
+        setPreviewKind("processed");
+      } catch {
+        // The saved invoice stays open even if the PDF preview cannot refresh.
+      }
     } catch (reason) {
       fail(reason);
     } finally {
@@ -366,12 +384,16 @@ export function InvoiceDesk() {
     }
   }
 
-  async function showPreview() {
+  async function showPreview(kind: "processed" | "original") {
     if (!invoice || busy) return;
     setBusy(true);
     try {
-      if (preview) URL.revokeObjectURL(preview.url);
-      setPreview(await previewDocument(invoice.id));
+      const next = kind === "processed" ? await previewProcessedInvoice(invoice.id) : await previewDocument(invoice.id);
+      setPreview((current) => {
+        if (current) URL.revokeObjectURL(current.url);
+        return next;
+      });
+      setPreviewKind(kind);
     } catch (reason) {
       fail(reason);
     } finally {
@@ -437,13 +459,15 @@ export function InvoiceDesk() {
             ocrLanguage={ocrLanguage}
             setOcrLanguage={setOcrLanguage}
             preview={preview}
+            previewKind={previewKind}
+            tenantName={tenantName}
             busy={busy}
             setDraft={setDraft}
             onSave={save}
             onApprove={() => void approve()}
             onReprocess={() => void reprocess()}
             onDelete={() => void remove()}
-            onPreview={() => void showPreview()}
+            onPreview={(kind) => void showPreview(kind)}
             onDownload={() => void downloadDocument(invoice.id).catch(fail)}
             onDownloadProcessed={() => void downloadProcessedInvoice(invoice.id).catch(fail)}
           />
@@ -762,7 +786,7 @@ function readPages(value: unknown): Array<{ page: number; text: string }> {
   return pages;
 }
 
-function Review({ invoice, draft, baseline, suppliers, products, ocrText, ocrLanguage, setOcrLanguage, preview, busy, setDraft, onSave, onApprove, onReprocess, onDelete, onPreview, onDownload, onDownloadProcessed }: {
+function Review({ invoice, draft, baseline, suppliers, products, ocrText, ocrLanguage, setOcrLanguage, preview, previewKind, tenantName, busy, setDraft, onSave, onApprove, onReprocess, onDelete, onPreview, onDownload, onDownloadProcessed }: {
   invoice: Invoice;
   draft: Draft;
   baseline: Draft;
@@ -772,13 +796,15 @@ function Review({ invoice, draft, baseline, suppliers, products, ocrText, ocrLan
   ocrLanguage: string;
   setOcrLanguage: (value: string) => void;
   preview: { url: string; mimeType: string } | null;
+  previewKind: "processed" | "original";
+  tenantName: string;
   busy: boolean;
   setDraft: (draft: Draft) => void;
   onSave: (event: FormEvent) => void;
   onApprove: () => void;
   onReprocess: () => void;
   onDelete: () => void;
-  onPreview: () => void;
+  onPreview: (kind: "processed" | "original") => void;
   onDownload: () => void;
   onDownloadProcessed: () => void;
 }) {
@@ -796,6 +822,7 @@ function Review({ invoice, draft, baseline, suppliers, products, ocrText, ocrLan
     <form onSubmit={onSave} className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
+          <p className="text-sm font-medium text-shohoz">Shop · {tenantName || "—"}</p>
           <h1 className="text-xl font-semibold">{draft.invoiceNumber || "Unnumbered invoice"}</h1>
           <p className="text-sm text-shohoz-muted">
             {workflowLabel(invoice.status)}
@@ -837,6 +864,9 @@ function Review({ invoice, draft, baseline, suppliers, products, ocrText, ocrLan
           <section className="rounded-lg border border-shohoz-line bg-white p-4">
             <h2 className="text-sm font-semibold">Extracted invoice information</h2>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <label className="text-sm font-medium">Shop
+                <input className={fieldClass} value={tenantName || "—"} readOnly />
+              </label>
               <Field label="Supplier" value={draft.supplierName} original={baseline.supplierName} onChange={(value) => setDraft({ ...draft, supplierName: value })} />
               <label className="text-sm font-medium">Matched supplier
                 <select className={fieldClass} value={draft.supplierId} onChange={(event) => setDraft({ ...draft, supplierId: event.target.value })}>
@@ -907,30 +937,31 @@ function Review({ invoice, draft, baseline, suppliers, products, ocrText, ocrLan
 
         <aside className="space-y-3 xl:sticky xl:top-24 xl:self-start">
           <section className="rounded-lg border border-shohoz-line bg-white p-4">
-            <h2 className="text-sm font-semibold">Original invoice</h2>
+            <h2 className="text-sm font-semibold">Invoice preview</h2>
             <div className="mt-3 flex flex-wrap gap-2">
-              <button type="button" className="rounded-md border border-shohoz-line px-3 py-2 text-sm font-semibold" onClick={onPreview}>Load preview</button>
-              <button type="button" className="rounded-md border border-shohoz-line px-3 py-2 text-sm font-semibold" onClick={onDownload}>Download</button>
-              <button type="button" className="rounded-md border border-shohoz-line px-3 py-2 text-sm font-semibold" onClick={onDownloadProcessed}>Processed PDF</button>
+              <button type="button" className={previewKind === "processed" ? "rounded-md bg-shohoz px-3 py-2 text-sm font-semibold text-white" : "rounded-md border border-shohoz-line px-3 py-2 text-sm font-semibold"} onClick={() => onPreview("processed")}>Invoice PDF</button>
+              <button type="button" className={previewKind === "original" ? "rounded-md bg-shohoz px-3 py-2 text-sm font-semibold text-white" : "rounded-md border border-shohoz-line px-3 py-2 text-sm font-semibold"} onClick={() => onPreview("original")}>Original file</button>
+              <button type="button" className="rounded-md border border-shohoz-line px-3 py-2 text-sm font-semibold" onClick={onDownloadProcessed}>Download PDF</button>
+              <button type="button" className="rounded-md border border-shohoz-line px-3 py-2 text-sm font-semibold" onClick={onDownload}>Download original</button>
               <button type="button" className="rounded-md px-3 py-2 text-sm font-semibold text-red-800" onClick={onDelete}>Delete</button>
             </div>
             {preview ? (
               preview.mimeType.startsWith("image/")
                 ? <img src={preview.url} alt="Uploaded invoice" className="mt-3 max-h-[70vh] w-full rounded-md border border-shohoz-line object-contain" />
-                : <iframe title="Uploaded invoice" src={preview.url} className="mt-3 h-[70vh] w-full rounded-md border border-shohoz-line" />
+                : <iframe title={previewKind === "processed" ? "Invoice PDF" : "Uploaded invoice"} src={preview.url} className="mt-3 h-[70vh] w-full rounded-md border border-shohoz-line" />
             ) : (
-              <p className="mt-3 text-sm text-shohoz-muted">Preview loads beside the extracted fields on desktop.</p>
+              <p className="mt-3 text-sm text-shohoz-muted">The invoice PDF, with shop, number, products, price, discount, and total, loads here.</p>
             )}
             {invoice.ocrWarnings?.length ? <ul className="mt-3 space-y-1 text-sm text-shohoz-body">{invoice.ocrWarnings.map((warning) => <li key={warning}>{warning}</li>)}</ul> : null}
             {invoice.uncertainFields.includes("ocrText") ? <p className="mt-2 text-sm text-red-800">The engine score is low. Review the text before approving.</p> : null}
             {ocrText ? (
               <details className="mt-3" open={invoice.missingFields.length >= 6 || invoice.uncertainFields.includes("ocrText")}>
                 <summary className="cursor-pointer text-sm font-semibold">OCR text</summary>
-                <pre dir={invoice.ocrDirection === "rtl" ? "rtl" : "auto"} className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap text-xs text-shohoz-body">{ocrText}</pre>
+                <pre dir={invoice.ocrDirection === "rtl" ? "rtl" : "auto"} className="mt-2 max-h-48 overflow-auto whitespace-pre-wrap font-sans text-sm leading-7 text-shohoz-body">{ocrText}</pre>
               </details>
             ) : null}
             {readPages(invoice.ocrPages).map((page) => (
-              <details key={`page-${page.page}`} className="mt-2"><summary className="cursor-pointer text-sm">Page {page.page}</summary><pre dir={invoice.ocrDirection === "rtl" ? "rtl" : "auto"} className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap text-xs">{page.text}</pre></details>
+              <details key={`page-${page.page}`} className="mt-2"><summary className="cursor-pointer text-sm">Page {page.page}</summary><pre dir={invoice.ocrDirection === "rtl" ? "rtl" : "auto"} className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap font-sans text-sm leading-7">{page.text}</pre></details>
             ))}
             {invoice.activities.length ? (
               <div className="mt-3">
